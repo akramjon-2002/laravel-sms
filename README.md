@@ -1,178 +1,198 @@
-# SMS Gateway API (Laravel 10, PostgreSQL)
+# SMS Gateway API
 
-Тестовый проект: единая точка отправки SMS для разных внешних систем через один API endpoint.
+Bu repo'da Laravel 10 da yozilgan oddiy SMS Gateway API bor.
 
-## Что реализовано
+Maqsad oddiy: tashqi tizimlar SMS yuborish uchun har xil provider bilan alohida ishlamasin. Ular bitta API endpoint ga murojaat qiladi, gateway esa qaysi project ekanini aniqlaydi, provider ni tanlaydi, SMS ni queue ga qo'yadi va natijani tarixda saqlaydi.
 
-- CRUD проектов (`projects`) с выбором SMS-провайдера.
-- Генерация уникального `api_key` при создании проекта.
-- Хранение ключа в безопасном виде (`api_key_hash`, SHA-256).
-- Единая отправка SMS через `POST /api/sms/send`.
-- Поддержка массовой отправки (`phones` массив, максимум 100 номеров за запрос).
-- Валидация номеров в формате Узбекистана: `+998XXXXXXXXX`.
-- Очередь отправки через Laravel Jobs (`SendSmsJob`).
-- История SMS с фильтрами и пагинацией.
-- Фейковый провайдер `FakeSmsProvider` (без реального внешнего API).
-- Тесты feature/unit для ключевых сценариев.
+Loyiha kichik, lekin ichida asosiy flow toza bo'lishiga harakat qilingan: project ni ajratish, API key bilan ishlash, queue, history va provider ni keyin almashtira olish.
 
-## Бизнес-логика
+## Loyiha nimalarni qila oladi
 
-1. Клиент создает проект и получает `api_key` (показывается один раз).
-2. При отправке SMS клиент передает `X-API-Key` (или `api_key` в body как fallback).
-3. Gateway определяет проект и его провайдера.
-4. Записывает SMS в таблицу `sms_messages` со статусом `pending`.
-5. Ставит задачу в очередь.
-6. Queue worker отправляет сообщение через configured provider.
-7. Результат фиксируется в БД (`sent` / `failed`, ответ провайдера, ошибка, время отправки).
+- project larni yaratish, ro'yxatini ko'rish va yangilash;
+- har bir project uchun unique `api_key` yaratish;
+- `api_key` ni bazada plain holda emas, `api_key_hash` ko'rinishida saqlash;
+- bitta endpoint orqali SMS yuborish;
+- bulk yuborish (`phones` array, maksimum 100 ta raqam);
+- O'zbekiston formatidagi raqamlarni tekshirish: `+998XXXXXXXXX`;
+- SMS ni background da queue orqali yuborish;
+- yuborilgan SMS lar tarixini filter va pagination bilan ko'rish;
+- fake provider orqali success/failure scenario larni ko'rsatish;
+- asosiy flow lar uchun feature va unit testlar.
 
-## Архитектура и SOLID
+## Asosiy ishlash oqimi
 
-- `SmsProviderInterface` + `SmsProviderFactory`:
-  - легко добавить новый драйвер без изменения контроллеров.
-- Тонкие контроллеры:
-  - бизнес-логика вынесена в сервисы (`ProjectProvisioningService`, `SmsMessageCreator`, `SmsDispatchService`).
-- `FormRequest` для валидации:
-  - правила вынесены из контроллеров.
-- `JsonResource` для единообразных API-ответов.
-- Очереди и retry-логика в `SendSmsJob`.
+1. Client uchun `Project` yaratiladi.
+2. Project yaratilganda unga `api_key` beriladi.
+3. Client `POST /api/sms/send` ga so'rov yuboradi.
+4. Middleware `X-API-Key` orqali project ni topadi.
+5. Request validatsiya qilinadi.
+6. Har bir phone uchun alohida `sms_messages` yozuvi `pending` holatda yaratiladi.
+7. Har bir yozuv uchun queue ga `SendSmsJob` yuboriladi.
+8. Worker provider orqali SMS yuborishga urinadi.
+9. Natija bazaga `sent` yoki `failed` sifatida yoziladi.
 
-## Структура таблиц
+## Nega shunday qilingan
 
-- `projects`:
-  - `id`, `name`, `description`, `provider`, `api_key_hash`, `is_active`, timestamps.
-- `sms_messages`:
-  - `id`, `project_id`, `phone`, `message`, `status`, `provider`, `provider_message_id`, `provider_response(jsonb)`, `error_message`, `sent_at`, timestamps.
+Bu yerda maqsad faqat SMS yuborish emas, balki shu jarayonni bitta joyga yig'ish:
 
-Индексы добавлены под фильтры истории:
-- `(project_id, created_at)`
-- `(project_id, status, created_at)`
-- `(project_id, phone, created_at)`
+- tashqi client faqat bitta API bilan ishlaydi;
+- provider ni keyin o'zgartirish oson bo'ladi;
+- yuborish request ichida emas, background da bo'ladi;
+- history va debugging qulaylashadi;
+- yangi provider qo'shish uchun controller larni qayta yozish shart bo'lmaydi.
 
-## Статусы SMS
+## Asosiy endpoint lar
 
-- `pending` - сообщение создано и ожидает отправки в очереди.
-- `sent` - провайдер принял сообщение.
-- `delivered` - зарезервирован для сценариев с callback/webhook от провайдера.
-- `failed` - отправка не удалась.
+### Project lar
 
-## Fake Provider
+- `GET /api/projects` — project lar ro'yxati
+- `POST /api/projects` — yangi project yaratish
+- `PATCH /api/projects/{project}` — project ni yangilash
 
-Используется `FakeSmsProvider`.
+### SMS
 
-- Если номер заканчивается на `0000`, сообщение помечается как `failed`.
-- Иначе сообщение считается успешно отправленным (`sent`).
+- `POST /api/sms/send` — SMS yuborish
+- `GET /api/sms/history` — SMS tarixini ko'rish
+- `GET /api/sms/history/{smsMessage}` — bitta SMS detali
 
-Это упрощает демонстрацию retry/ошибок без подключения реального SMS API.
+## SMS yuborish misoli
 
-## API endpoints
+Header:
 
-### 1) Создать проект
-
-`POST /api/projects`
-
-```json
-{
-  "name": "E-commerce",
-  "description": "Main online store",
-  "provider": "fake"
-}
-```
-
-Ответ `201`:
-
-```json
-{
-  "data": {
-    "id": 1,
-    "name": "E-commerce",
-    "description": "Main online store",
-    "provider": "fake",
-    "is_active": true,
-    "created_at": "2026-03-10T10:00:00+00:00",
-    "updated_at": "2026-03-10T10:00:00+00:00"
-  },
-  "meta": {
-    "api_key": "sms_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-  }
-}
-```
-
-### 2) Обновить проект (в том числе смена провайдера)
-
-`PATCH /api/projects/{id}`
-
-### 3) Отправить SMS
-
-`POST /api/sms/send`
-
-Заголовок:
 - `X-API-Key: <api_key>`
 
-Body:
+Request body:
 
 ```json
 {
   "phones": ["+998901112233", "+998991234567"],
-  "message": "Ваш код: 1234"
+  "message": "Tasdiqlash kodi: 1234"
 }
 ```
 
-Ответ `202`:
+Bu endpoint `202 Accepted` qaytaradi, chunki real yuborish queue worker tomonidan bajariladi.
 
-```json
-{
-  "message": "SMS messages queued.",
-  "data": {
-    "project_id": 1,
-    "provider": "fake",
-    "queued_count": 2,
-    "sms_ids": [1, 2]
-  }
-}
-```
+## Arxitektura qisqacha
 
-### 4) История SMS
+Loyiha ichida klasslar vazifasi aniq ajratilgan:
 
-`GET /api/sms/history`
+- **Controller** — request qabul qiladi va kerakli service ga topshiradi;
+- **FormRequest** — validatsiya qoidalarini ushlab turadi;
+- **Service** — asosiy business logic shu yerda;
+- **Job** — background yuborishni boshqaradi;
+- **Provider interface + factory** — provider layer ni abstract qiladi;
+- **Resource** — API response ni bir xil formatda qaytaradi.
 
-Фильтры:
+Muhim qismlar:
+
+- `ResolveProjectFromApiKey` — incoming key orqali project ni topadi;
+- `ProjectProvisioningService` — project yaratadi va `api_key` generatsiya qiladi;
+- `SmsMessageCreator` — bulk request dan `pending` yozuvlar yaratadi;
+- `SendSmsJob` — queue dagi job;
+- `SmsDispatchService` — provider ni tanlaydi va yuborish natijasini saqlaydi;
+- `SmsProviderFactory` — provider nomidan real provider class ni yaratadi;
+- `FakeSmsProvider` — demo provider.
+
+## Provider abstraction
+
+Hozircha loyiha `FakeSmsProvider` bilan ishlaydi.
+
+U test va demo uchun qulay:
+
+- agar raqam `0000` bilan tugasa, yuborish `failed` bo'ladi;
+- aks holda `sent` bo'ladi.
+
+Shu yo'l bilan real SMS API ulamasdan ham asosiy yuborish oqimini tekshirish mumkin.
+
+## SMS status lar
+
+- `pending` — yozuv yaratildi, hali worker yubormagan;
+- `sent` — provider qabul qildi;
+- `delivered` — kelajakdagi webhook/callback flow uchun reserve holat;
+- `failed` — yuborish muvaffaqiyatsiz tugadi.
+
+## Ma'lumotlar bazasi
+
+### `projects`
+
+Asosiy maydonlar:
+
+- `name`
+- `description`
+- `provider`
+- `api_key_hash`
+- `is_active`
+
+### `sms_messages`
+
+Asosiy maydonlar:
+
+- `project_id`
+- `phone`
+- `message`
+- `status`
+- `provider`
+- `provider_message_id`
+- `provider_response`
+- `error_message`
+- `sent_at`
+
+Tarix query lari uchun kerakli index lar qo'shilgan:
+
+- `(project_id, created_at)`
+- `(project_id, status, created_at)`
+- `(project_id, phone, created_at)`
+
+Bu joy PostgreSQL ga bog'liq, chunki `jsonb` va ayrim constraint lar ishlatilgan.
+
+## Validatsiya qoidalari
+
+### Project yaratish/yangilash
+
+- `name` majburiy yoki string;
+- `description` optional;
+- `provider` config dagi provider lar ichida bo'lishi kerak;
+- `is_active` boolean.
+
+### SMS yuborish
+
+- `phones` array bo'lishi kerak;
+- minimum 1 ta, maksimum 100 ta;
+- har bir phone unique bo'lishi kerak;
+- format `+998XXXXXXXXX`;
+- `message` bo'sh bo'lmasligi kerak.
+
+### History filter
+
 - `date_from`
 - `date_to`
-- `status` (`pending|sent|delivered|failed`)
+- `status`
 - `phone`
 - `per_page`
 
-Пример:
+## O'rnatish va ishga tushirish
 
-`GET /api/sms/history?status=sent&phone=%2B998901112233&date_from=2026-03-01&date_to=2026-03-10`
-
-### 5) Детали одного SMS
-
-`GET /api/sms/history/{smsMessage}`
-
-## Установка и запуск
-
-### Требования
+### Talablar
 
 - PHP 8.1+
 - Composer
 - PostgreSQL
 
-### Шаги
-
-1. Установить зависимости:
+### 1. Dependency larni o'rnatish
 
 ```bash
 composer install
 ```
 
-2. Создать `.env` из примера:
+### 2. `.env` fayl yaratish
 
 ```bash
 cp .env.example .env
 ```
 
-3. Настроить БД PostgreSQL в `.env`:
+### 3. Database sozlash
+
+`.env` ichida quyidagiga o'xshash sozlamalarni kiriting:
 
 ```env
 DB_CONNECTION=pgsql
@@ -185,42 +205,79 @@ DB_PASSWORD=your_password
 QUEUE_CONNECTION=database
 ```
 
-4. Сгенерировать ключ приложения:
+### 4. Application key yaratish
 
 ```bash
 php artisan key:generate
 ```
 
-5. Выполнить миграции:
+### 5. Migration larni ishga tushirish
 
 ```bash
 php artisan migrate
 ```
 
-6. Запустить API:
+### 6. Local server ni ishga tushirish
 
 ```bash
 php artisan serve
 ```
 
-7. Запустить worker очереди (в отдельном терминале):
+### 7. Queue worker ni ishga tushirish
+
+Alohida terminalda:
 
 ```bash
 php artisan queue:work
 ```
 
-## Тесты
+## Testlar
+
+Testlarni ishga tushirish:
 
 ```bash
 php artisan test
 ```
 
-Важно: для тестов должна быть настроена рабочая БД в окружении `testing` (или подключен `pdo_sqlite`, если хотите запускать на SQLite in-memory).
+Quyidagilar test bilan tekshirilgan:
 
-## Как добавить реальный провайдер
+- project yaratish;
+- project update;
+- noto'g'ri provider ni rad etish;
+- API key orqali SMS yuborish;
+- validation va bulk limit;
+- history filtering;
+- boshqa project yozuvini yashirish;
+- job success/failure holatlari.
 
-1. Создать класс, реализующий `App\Contracts\SmsProviderInterface`.
-2. Добавить его в `config/sms.php` (`providers`).
-3. Указать соответствующий `provider` для проекта.
+## Keyin real provider qo'shish kerak bo'lsa
 
-Контроллеры и сервисы менять не нужно.
+Yangi SMS provider qo'shish uchun:
+
+1. `App\Contracts\SmsProviderInterface` ni implement qiladigan class yoziladi;
+2. u `config/sms.php` ichidagi `providers` ga qo'shiladi;
+3. kerakli project ga shu provider biriktiriladi.
+
+Shundan keyin controller yoki asosiy yuborish flow ga tegish shart bo'lmaydi.
+
+## Hozircha yo'q yoki soddaroq qolgan joylar
+
+Hozircha quyidagi narsalar yo'q yoki minimal holatda qolgan:
+
+- admin authentication / authorization;
+- real SMS provider integratsiyasi;
+- webhook yoki delivery callback flow;
+- project-level rate limiting;
+- idempotency;
+- kengroq monitoring va metrics.
+
+## Qisqacha
+
+Bu yerda asosiy e'tibor quyidagi narsalarda:
+
+- thin controller + service layer;
+- queue orqali asinxron yuborish;
+- provider abstraction;
+- API key orqali project isolation;
+- history va filtering;
+- test bilan yopilgan muhim scenario lar.

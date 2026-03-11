@@ -1,10 +1,14 @@
 /.phpunit.cache
+.phpunit.result.cache
 /node_modules
 /public/build
 /public/hot
 /public/storage
 /storage/*.key
-/vendor
+.DS_Store
+Thumbs.db
+coverage/
+storage/pail
 .env
 .env.backup
 .env.production
@@ -16,3 +20,4 @@ yarn-error.log
 /.fleet
 /.idea
 /.vscode
+vendor/
